@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MP4 + SRT 軟字幕封裝工具 (iPad 適用)</title>
+  <!-- 引入單線程版 FFmpeg.wasm 以兼容 iPad Safari -->
+  <script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #121212;
+      color: #ffffff;
+      padding: 20px;
+      max-width: 600px;
+      margin: 0 auto;
+    }
+    .card {
+      background: #1e1e1e;
+      padding: 20px;
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+    }
+    h2 { margin-top: 0; font-size: 1.3rem; }
+    .input-group { margin-bottom: 16px; }
+    label { display: block; margin-bottom: 6px; font-weight: bold; color: #bbb; }
+    input[type="file"] {
+      width: 100%;
+      padding: 10px;
+      background: #2c2c2c;
+      border-radius: 8px;
+      color: #fff;
+      box-sizing: border-box;
+    }
+    button {
+      width: 100%;
+      padding: 14px;
+      background-color: #0a84ff;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:disabled { background-color: #555; cursor: not-allowed; }
+    #status {
+      margin-top: 15px;
+      padding: 10px;
+      background: #252525;
+      border-radius: 6px;
+      font-size: 14px;
+      color: #4cd964;
+      word-break: break-all;
+    }
+    #download-link {
+      display: none;
+      margin-top: 15px;
+      text-align: center;
+      padding: 14px;
+      background-color: #30d158;
+      color: #000;
+      text-decoration: none;
+      font-weight: bold;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+
+<div class="card">
+  <h2>MP4 + SRT 軟字幕合併器</h2>
+  
+  <div class="input-group">
+    <label for="mp4-file">1. 選擇 MP4 影片：</label>
+    <input type="file" id="mp4-file" accept="video/mp4">
+  </div>
+
+  <div class="input-group">
+    <label for="srt-file">2. 選擇 SRT 字幕：</label>
+    <input type="file" id="srt-file" accept=".srt">
+  </div>
+
+  <button id="merge-btn">開始合併 (免重新編碼，極速完成)</button>
+
+  <div id="status">準備就緒，請選擇檔案。</div>
+  <a id="download-link" download="output_with_subs.mp4">⬇️ 下載合併後嘅 MP4</a>
+</div>
+
+<script>
+  const { createFFmpeg, fetchFile } = FFmpeg;
+  // 強制使用單線程 core，避免 iPad Safari 因為冇 SharedArrayBuffer 而崩潰
+  const ffmpeg = createFFmpeg({
+    corePath: 'https://unpkg.com/@ffmpeg/core-st@0.11.1/dist/ffmpeg-core.js',
+    log: true
+  });
+
+  const mergeBtn = document.getElementById('merge-btn');
+  const statusDiv = document.getElementById('status');
+  const downloadLink = document.getElementById('download-link');
+
+  mergeBtn.addEventListener('click', async () => {
+    const mp4Input = document.getElementById('mp4-file').files[0];
+    const srtInput = document.getElementById('srt-file').files[0];
+
+    if (!mp4Input || !srtInput) {
+      statusDiv.style.color = '#ff453a';
+      statusDiv.innerText = '請先揀齊 MP4 影片同 SRT 字幕檔！';
+      return;
+    }
+
+    mergeBtn.disabled = true;
+    downloadLink.style.display = 'none';
+    statusDiv.style.color = '#ffd60a';
+
+    try {
+      if (!ffmpeg.isLoaded()) {
+        statusDiv.innerText = '正在載入 FFmpeg 引擎（首次使用需下載約 25MB，請稍候）...';
+        await ffmpeg.load();
+      }
+
+      statusDiv.innerText = '正在將檔案寫入虛擬記憶體...';
+      ffmpeg.FS('writeFile', 'input.mp4', await fetchFile(mp4Input));
+      ffmpeg.FS('writeFile', 'sub.srt', await fetchFile(srtInput));
+
+      statusDiv.innerText = '正在封裝軟字幕軌道...';
+      // 關鍵指令：
+      // -c:v copy -c:a copy 代表直接複製畫面同聲音，唔重新壓縮，速度極快且零畫質損耗
+      // -c:s mov_text 代表將 SRT 轉為 MP4 標準支援嘅可切換軟字幕格式
+      await ffmpeg.run(
+        '-i', 'input.mp4',
+        '-i', 'sub.srt',
+        '-c:v', 'copy',
+        '-c:a', 'copy',
+        '-c:s', 'mov_text',
+        '-metadata:s:s:0', 'language=chi',
+        'output.mp4'
+      );
+
+      statusDiv.innerText = '正在生成下載檔案...';
+      const data = ffmpeg.FS('readFile', 'output.mp4');
+      
+      // 釋放記憶體
+      ffmpeg.FS('unlink', 'input.mp4');
+      ffmpeg.FS('unlink', 'sub.srt');
+      ffmpeg.FS('unlink', 'output.mp4');
+
+      const videoBlob = new Blob([data.buffer], { type: 'video/mp4' });
+      const url = URL.createObjectURL(videoBlob);
+
+      // 設定下載檔名（沿用原片名 + _sub.mp4）
+      const originalName = mp4Input.name.replace(/\.[^/.]+$/, "");
+      downloadLink.download = `${originalName}_sub.mp4`;
+      downloadLink.href = url;
+      downloadLink.style.display = 'block';
+
+      statusDiv.style.color = '#4cd964';
+      statusDiv.innerText = '合併完成！請撳下面綠色掣下載。';
+    } catch (error) {
+      console.error(error);
+      statusDiv.style.color = '#ff453a';
+      statusDiv.innerText = '發生錯誤：' + error.message + '（如果檔案太大，iPad 瀏覽器記憶體可能會爆）';
+    } finally {
+      mergeBtn.disabled = false;
+    }
+  });
+</script>
+
+</body>
+</html>
